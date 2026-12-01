@@ -162,3 +162,42 @@ test("the Daily's From the Review section links Review articles and hides when e
   assert.ok(html.indexOf("Agent paper") < html.indexOf("Sleep study"), "highest priority first");
   assert.equal(reviewSection(articlesFromIssue({ ...issue, jobs: [] }), ctx), "");
 });
+
+test("Review teasers carry a reading time and articles get a rating bar with the saved vote", async () => {
+  const { reviewSection, renderArticle } = await import("../src/newspaper/render.js");
+  const long = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+  const issue = { month: "2026-12", refreshed_at: "2026-12-01T12:00:00Z", jobs: [{ id: "a", name: "librarian-digest", runs: [{ at: "2026-12-01T12:00:00Z", status: "ok", summary: "", items: [
+    { title: "Deep read", url: "https://example.org/deep", source: "Quanta", category: "Science & nature", summary: long, priority: 5 },
+  ] }] }] };
+  const edition = articlesFromIssue(issue);
+  const ctx = { date: "2026-12-01", link: (p) => `/news/library${p}`, css: "/news/style.css" };
+  assert.match(reviewSection(edition, ctx), /\(2 min read\)/);
+  const story = [...edition.bySlug.values()][0];
+  const page = renderArticle(edition, story, { ...ctx, compiler: "LIBRARIAN", rate: "/news/library/rate", vote: "up" });
+  assert.match(page, /data-to="\/news\/library\/rate"/);
+  assert.match(page, /data-vote="up" aria-pressed="true"/);
+  assert.match(page, /data-vote="down" aria-pressed="false"/);
+  assert.doesNotMatch(renderArticle(edition, story, ctx), /class="rate"/);   // the Daily's own articles: no bar
+});
+
+test("rating endpoint appends valid votes and rejects bad ones", async () => {
+  const express = (await import("express")).default;
+  const { createNewspaperRouter } = await import("../src/newspaper/index.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rate-"));
+  const app = express();
+  app.use(express.json());
+  app.use("/news", createNewspaperRouter({ workspaceDir: dir, stateDir: dir, setupPassword: "" }));
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${server.address().port}/news/library/rate`;
+  const post = (body) => fetch(base, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await post({ url: "https://example.org/a", title: "A", vote: "up" })).status, 200);
+    assert.equal((await post({ url: "javascript:alert(1)", vote: "up" })).status, 400);
+    assert.equal((await post({ url: "https://example.org/a", vote: "meh" })).status, 400);
+    const lines = fs.readFileSync(path.join(dir, "data", "library", "ratings.jsonl"), "utf8").trim().split("\n");
+    assert.equal(lines.length, 1);
+    assert.equal(JSON.parse(lines[0]).vote, "up");
+  } finally {
+    server.close();
+  }
+});

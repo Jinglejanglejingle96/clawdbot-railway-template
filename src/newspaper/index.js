@@ -304,6 +304,38 @@ export function createNewspaperRouter({ workspaceDir, stateDir, setupPassword, m
     try { res.json(await scannerOp(workspaceDir, { op: "scanner_action", ...req.body })); }
     catch (error) { res.status(503).json({ ok: false, error: String(error) }); }
   });
+  // Ji's thumbs up/down on Review pieces: one JSON line per tap in data/library/ratings.jsonl (LIBRARIAN reads it).
+  const ratingsFile = path.join(workspaceDir, "data", "library", "ratings.jsonl");
+  const clip = (v, n) => String(v ?? "").slice(0, n);
+  router.post("/library/rate", (req, res) => {
+    const { url, title, source, category, vote } = req.body ?? {};
+    if (!["up", "down", "none"].includes(vote) || !/^https?:\/\/\S{3,800}$/.test(String(url ?? ""))) {
+      return res.status(400).json({ ok: false, error: "Invalid rating" });
+    }
+    const line = { url, title: clip(title, 300), source: clip(source, 120), category: clip(category, 120), vote,
+                   at: new Date().toISOString() };
+    try {
+      fs.mkdirSync(path.dirname(ratingsFile), { recursive: true });
+      fs.appendFileSync(ratingsFile, `${JSON.stringify(line)}\n`);
+    } catch (error) {
+      return res.status(503).json({ ok: false, error: String(error) });
+    }
+    res.json({ ok: true });
+  });
+  // The latest vote for a URL ("up", "down" or null); the file stays small (a few taps a day).
+  function currentVote(url) {
+    let vote = null;
+    try {
+      for (const l of fs.readFileSync(ratingsFile, "utf8").split("\n")) {
+        if (!l) continue;
+        const r = JSON.parse(l);
+        if (r.url === url) vote = r.vote === "none" ? null : r.vote;
+      }
+    } catch {
+      // no ratings yet
+    }
+    return vote;
+  }
   router.get("/library/:date/s/:slug", async (req, res, next) => {
     const { date, slug } = req.params;
     if (!DATE_RE.test(date) || date.slice(8) !== "01") return next();
@@ -315,7 +347,8 @@ export function createNewspaperRouter({ workspaceDir, stateDir, setupPassword, m
     const edition = issue && libraryEdition(issue, { extraIssues: [readIssue(workspaceDir, previousMonth)].filter(Boolean) });
     const story = findStory(edition, slug);
     if (!story) return res.status(404).type("text/plain").send("This report is unavailable.");
-    res.type("html").send(renderArticle(edition, story, { ...ctx, date, publication: "Jeeves Review", compiler: "LIBRARIAN", extraCss: ctx.scannerCss }));
+    res.type("html").send(renderArticle(edition, story, { ...ctx, date, publication: "Jeeves Review", compiler: "LIBRARIAN", extraCss: ctx.scannerCss,
+                                                          rate: ctx.link("/rate"), vote: currentVote(story.url) }));
   });
   router.get("/library/:month", async (req, res, next) => {
     if (!MONTH.test(req.params.month)) return next();

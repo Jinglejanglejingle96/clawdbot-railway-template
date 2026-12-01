@@ -344,12 +344,18 @@ ${briefs}
 
 // The Review's best reading of the past week, on the Daily's front page (Ji, 2026-11-23). ctx links into
 // /news/library, where the full Review (all reading, SCANNER, run log) stays as a back page.
-// First sentence or two, up to ~220 characters: the full summary is one tap away on the article page.
-const teaser = (text, max = 220) => {
+// The opening of the summary, up to ~480 characters (Ji, 2026-12-01: 220 was too thin), then the reading time of the
+// whole piece. The full summary and analysis are one tap away on the article page.
+const teaser = (text, max = 480) => {
   const t = String(text ?? "").trim();
   if (t.length <= max) return t;
   const cut = t.slice(0, max).match(/^.*[.!?](?=\s)/s)?.[0];
   return cut && cut.length > 80 ? cut : `${t.slice(0, max).replace(/\s+\S*$/, "")}…`;
+};
+
+const readingTime = (s) => {
+  const words = [s.summary, s.background, s.why_it_matters, s.what_to_watch].join(" ").split(/\s+/).filter(Boolean).length;
+  return `${Math.max(1, Math.round(words / 200))} min read`;
 };
 
 export function reviewSection(edition, ctx, { limit = 6 } = {}) {
@@ -361,7 +367,7 @@ export function reviewSection(edition, ctx, { limit = 6 } = {}) {
 <span class="fill"></span>
 <span class="count">${edition.storyCount} ${edition.storyCount === 1 ? "item" : "items"} this week</span>
 </header>
-<div class="grid3 cols-${Math.min(3, top.length)}">${top.map((s) => standardStory({ ...s, summary: teaser(s.summary) }, ctx)).join("")}</div>
+<div class="grid3 cols-${Math.min(3, top.length)}">${top.map((s) => standardStory({ ...s, summary: `${teaser(s.summary)} (${readingTime(s)})` }, ctx)).join("")}</div>
 <a class="readmore" href="${attr(ctx.link(""))}">All reading, SCANNER and run log</a>
 </section>`;
 }
@@ -466,6 +472,33 @@ ${colophon(ctx, edition)}`;
   });
 }
 
+// Thumbs up/down on a Review piece (Ji, 2026-12-01). Posted to ctx.rate, appended to data/library/ratings.jsonl;
+// LIBRARIAN reads it before choosing the next day's reading. Tapping the lit thumb again clears the vote.
+function ratingBar(story, ctx) {
+  if (!ctx.rate || !story.url) return "";
+  const pressed = (v) => (ctx.vote === v ? "true" : "false");
+  const data = { url: story.url, title: story.headline, source: story.source ?? "", category: story.section ?? "" };
+  return `<div class="rate" data-item="${attr(JSON.stringify(data))}" data-to="${attr(ctx.rate)}">
+<span>Worth your time?</span>
+<button type="button" data-vote="up" aria-pressed="${pressed("up")}" aria-label="Yes, more like this">&#128077;</button>
+<button type="button" data-vote="down" aria-pressed="${pressed("down")}" aria-label="No, less like this">&#128078;</button>
+<span class="rate-note" aria-live="polite"></span>
+</div>
+<script>
+document.querySelectorAll(".rate button").forEach((b) => b.addEventListener("click", async () => {
+  const bar = b.closest(".rate"), lit = b.getAttribute("aria-pressed") === "true";
+  const vote = lit ? "none" : b.dataset.vote, note = bar.querySelector(".rate-note");
+  try {
+    const r = await fetch(bar.dataset.to, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...JSON.parse(bar.dataset.item), vote }) });
+    if (!r.ok) throw new Error(r.status);
+    bar.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.vote === vote)));
+    note.textContent = vote === "none" ? "Cleared" : "Noted";
+  } catch { note.textContent = "Not saved, try again"; }
+}));
+</script>`;
+}
+
 export function renderArticle(edition, story, ctx) {
   const more = [...edition.bySlug.values()].filter((s) => s.slug !== story.slug).slice(0, 5);
   const prose = paragraphs(story.summary)
@@ -497,6 +530,7 @@ ${
     : `Filed by ${esc(ctx.compiler ?? "REPORTER")}${when(story.source, (s) => ` from ${esc(s)}`)}. No public link was available.`
 }
 </div>
+${ratingBar(story, ctx)}
 </main>
 ${
   more.length
